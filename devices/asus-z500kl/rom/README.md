@@ -5,8 +5,9 @@ Android 13 on the ZenPad 3S 10 LTE. LineageOS 20 from the
 kernels without eBPF, with a device tree written for this tablet, a kernel built from
 ASUS' 3.10 sources and the Nougat vendor blobs taken off your own tablet. It runs as a
 daily tablet with SELinux enforcing, at the Android security patch level of February
-2026. The image, `payne_32`, is on the
-[Releases](https://github.com/payne1982/droid-salvage/releases) page.
+2026. The current image is `payne_37`; the first release, `payne_32`, is on the
+[Releases](https://github.com/payne1982/droid-salvage/releases) page, and what changed
+since is [below](#changes-since-payne_32).
 
 It replaces LineageOS 16 (Android 9), whose image `payne_31` stays on the same page and
 whose page is now [README-LOS16.md](README-LOS16.md). 16 is not worked on any more.
@@ -20,14 +21,14 @@ whose page is now [README-LOS16.md](README-LOS16.md). 16 is not worked on any mo
 ## What works
 
 Every item below has been checked on the tablet, under SELinux enforcing, on the
-builds that led to this image; the image itself was installed over the last of them
-and checked for what it adds.
+builds that led to this image; `payne_37` itself was installed over them with the data
+kept, and checked for what it changes.
 
 | | |
 |---|---|
 | display, touch, the magnetic cover | yes — the display hardware composes the layers, as on stock |
 | audio: speaker, microphone, wired headset and its microphone | yes — music is decoded by the DSP (checked with MP3) |
-| Wi-Fi | yes — and it reconnects by itself with the screen off |
+| Wi-Fi | yes — it reconnects by itself with the screen off, and stays connected on a router with one name on both bands and WPA2/WPA3 (since `payne_37`) |
 | Bluetooth, with audio | yes — headphones, in AAC |
 | sensors | yes |
 | hardware video decoding: H.264, HEVC (up to 4K), MPEG-4, VP8, VP9 | yes, at 30 frames a second |
@@ -36,7 +37,8 @@ and checked for what it adds.
 | GPS | yes — first fix outdoors in 15 s |
 | mobile network with a SIM: the PIN, data on LTE, SMS in both directions, airplane mode | yes — **no voice calls**, see below |
 | microSD, exFAT included (a 256 GB card) | yes — as portable storage; ejected, taken out and put back |
-| USB: adb with on-screen authorisation, file transfer (MTP) to a Windows PC | yes |
+| USB: adb with on-screen authorisation, file transfer (MTP) to a Windows PC | yes — adb also stays reachable across a restart and `adb root` (since `payne_37`) |
+| data usage: the counters apps read, and the history Android keeps for *Settings → Network → Data usage* | yes (since `payne_37`) — checked in the system's records, by interface and by app |
 | charging: from a computer, from a Quick Charge 3 adapter at 9 V, with the system off | yes — with the system off it shows the level and starts Android when the power key is held |
 | standby | yes — one night unplugged, eight hours: about 1% of the battery |
 | the time across a restart without a network | yes |
@@ -58,6 +60,14 @@ Not there:
 
 Known, and left as they are:
 
+- The per-app network switches do nothing: *Background data* off for one app, and
+  *Unrestricted data* for one app under Data Saver. Android 13 keeps those lists in
+  eBPF maps, which this kernel does not have. Data Saver lets the system's own apps
+  through, as Android 9 did.
+- Wi-Fi does not use management frame protection (802.11w), as stock did not. With it
+  on, the Wi-Fi chip's roaming between a router's 2.4 and 5 GHz radios lost the
+  connection every few minutes.
+
 - Scrolling in heavy apps is not perfectly smooth, though without tearing or visible
   slowdowns. Apps from the Play Store start out uncompiled; Android compiles them while
   the tablet charges and is idle, and they run better from then on.
@@ -70,15 +80,39 @@ Known, and left as they are:
 
 Not tested yet — none of these is known to be broken, and none is known to work:
 
-- **Wi-Fi hotspot and USB tethering.**
+- **Wi-Fi hotspot and USB tethering.** Up to `payne_32` they could not have started:
+  the kernel lacked a firewall target Android 13 sets tethering up with. It is there
+  now, and nothing else is known to be missing.
 - **USB OTG**: sticks, keyboards, mice.
 - **MMS.**
-- **Data Saver and mobile data limits.** The kernel has no eBPF, and the network rules
-  Android 13 enforces them with refer to eBPF programs, so they are not installed.
-  Whether the limits still apply has not been looked at.
+- **Data Saver and mobile data limits.** Since `payne_37` the firewall rules under them
+  are installed, Android 9's kind, which need no eBPF, and data usage is counted.
+  Whether a limit stops mobile data, and what Data Saver blocks, has not been tried.
 - **the other USB modes** in the notification: PTP, MIDI.
 - **a card formatted NTFS.**
 - **screen casting** (Miracast).
+
+## Changes since payne_32
+
+`payne_37` is `payne_32` with these fixes, and nothing else: the LineageOS sources and
+the security patch level are the same.
+
+- **Wi-Fi that kept dropping** on a router with WPA2/WPA3 and one name on both bands,
+  every few minutes and for 2 to 22 seconds. Management frame protection is off, as on
+  stock.
+- **adb lost after every restart of adbd**, `adb root` included, until the cable was
+  replugged. adbd now uses the USB code the 3.10 kernel supports from the start.
+- **Data usage read zero** everywhere: the counters apps read, the history in
+  Settings, and with them Data Saver and the data limits had no rules to act through.
+  netd now installs Android 9's accounting rules when there is no eBPF.
+- **The kernel log filled with register dumps**, twice a second, of calls to `bpf()`,
+  which this kernel does not have. They are no longer made over and over, nor printed.
+- **Tethering could not have worked**: Android 13 sets it up with a firewall target,
+  `TCPMSS`, the kernel did not have. It has it now; the hotspot itself is still to be
+  tried.
+
+Details, with what was seen on the tablet, are in [BUILDING-LOS20.md](BUILDING-LOS20.md)
+under 7 November.
 
 ## Installing
 
