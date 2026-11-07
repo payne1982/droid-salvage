@@ -1,0 +1,52 @@
+Subject: [PATCH] NetworkStats: read xt_qtaguid on a kernel without bpf()
+
+The data usage history is read from the BPF maps, unconditionally. On a kernel
+without bpf() each read failed and the history stayed empty. When xt_qtaguid is
+there and the BPF uid stats map is not, read xt_qtaguid, with the code that is still
+here for it.
+
+With the history read, the poll goes on to netd's tethering counters, and a failure
+there is a ServiceSpecificException that nothing caught: at boot, from
+systemReady(), it stopped system_server, again and again. It happened on this
+tablet while its kernel lacked the TCPMSS target, which left netd without the
+counters chain. Such a failure now leaves the tethering traffic out of that poll.
+
+diff --git a/service-t/src/com/android/server/net/NetworkStatsFactory.java b/service-t/src/com/android/server/net/NetworkStatsFactory.java
+index 3b93f1a..5306a9f 100644
+--- a/service-t/src/com/android/server/net/NetworkStatsFactory.java
++++ b/service-t/src/com/android/server/net/NetworkStatsFactory.java
+@@ -164,7 +164,17 @@ public class NetworkStatsFactory {
+     }
+ 
+     public NetworkStatsFactory(@NonNull Context ctx) {
+-        this(ctx, new File("/proc/"), true);
++        this(ctx, new File("/proc/"), !hasOnlyXtQtaguid());
++    }
++
++    /**
++     * On a kernel without bpf() there are no BPF maps to read the history from, and every
++     * read failed: the data usage history stayed empty. xt_qtaguid still counts there
++     * (netd adds the rules that make it), and the code that reads it is all still here.
++     */
++    private static boolean hasOnlyXtQtaguid() {
++        return new File("/proc/net/xt_qtaguid/stats").exists()
++                && !new File("/sys/fs/bpf/netd_shared/map_netd_app_uid_stats_map").exists();
+     }
+ 
+     @VisibleForTesting
+diff --git a/service-t/src/com/android/server/net/NetworkStatsService.java b/service-t/src/com/android/server/net/NetworkStatsService.java
+index d45e8fa..cd470bf 100644
+--- a/service-t/src/com/android/server/net/NetworkStatsService.java
++++ b/service-t/src/com/android/server/net/NetworkStatsService.java
+@@ -2823,6 +2823,11 @@ public class NetworkStatsService extends INetworkStatsService.Stub {
+             }
+         } catch (IllegalStateException e) {
+             Log.wtf(TAG, "problem reading network stats", e);
++        } catch (ServiceSpecificException e) {
++            // netd could not read its tethering counters. Reached at boot, from
++            // systemReady(), an exception here stopped system_server; the tethering
++            // traffic of this poll is left out instead.
++            Log.e(TAG, "problem reading tethering stats", e);
+         }
+         return stats;
+     }

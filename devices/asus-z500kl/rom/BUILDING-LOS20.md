@@ -347,10 +347,20 @@ present after boot and across `adb root`, `adb unroot`, `adb root`, without touc
 the cable; no `syscall` line in the kernel log and no `BpfNetworkStats` error since
 boot, where the buffer had held 13 811 before.
 
-Found on the way, not fixed: the traffic counters read zero. The xt_qtaguid fallback
-works, but nothing makes xt_qtaguid count: Android 13's netd no longer adds the
-`-m owner --socket-exists` rules to `bw_INPUT` and `bw_OUTPUT`, and the UL fork does
-not either. TrafficStats and the data usage history are empty.
+Then the traffic counters, which read zero:
+
+| What happened | What was done |
+|---|---|
+| TrafficStats and the data usage history were empty, and Data Saver and the quotas had no rules under them. netd loads its accounting rules in one block that includes `-m bpf` matches; without bpf() iptables-restore refused each such table whole and every `bw_` chain stayed empty, so nothing made xt_qtaguid count | `tree-patches/system/netd/0001`: without the pinned BPF programs, the rules Android 9 used, the xt_qtaguid `owner` match counting per interface and per uid |
+| The history was read from the BPF maps only | `tree-patches/packages/modules/Connectivity/0002`: from xt_qtaguid when it is there and the BPF maps are not |
+| With the history read, `system_server` stopped at boot over and over: the poll went on to netd's tethering counters, whose chain netd had never made, and the exception was not caught. netd had stopped setting up tethering at its first rule, a `TCPMSS` target the kernel did not have, so the hotspot could not have started either | `CONFIG_NETFILTER_XT_TARGET_TCPMSS=y`, the one netfilter option Android expects that the defconfig lacked; the same Connectivity patch catches the exception |
+
+Tried on release `payne_37`: `system_server` up at the first boot with no crash; the
+`bw_` and `tetherctrl_` chains in place; 20 pings to the router raised the `wlan0`
+counters, xt_qtaguid held per-uid lines, netstats' total matched the kernel's, and
+the history recorded the traffic. Not tried: the hotspot, and Data Saver. Per-app
+background data restrictions and the Data Saver allowlist are BPF maps in Android 13
+and stay unused.
 
 17 October, what had not been used yet, with nothing changed for it: a first GPS fix
 outdoors in 15 s; H.264, HEVC (also at 3840x2160), MPEG-4, VP8 and VP9 decoded by the

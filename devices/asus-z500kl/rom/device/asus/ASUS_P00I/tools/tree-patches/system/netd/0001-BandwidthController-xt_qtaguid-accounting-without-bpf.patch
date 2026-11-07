@@ -1,0 +1,97 @@
+Subject: [PATCH] BandwidthController: xt_qtaguid accounting on a kernel without bpf()
+
+The accounting rules netd loads at start include -m bpf matches on programs that
+bpfloader pins. On a kernel without bpf() there are none, and iptables-restore
+refuses each table such a rule is in, whole: every bw_ chain stayed empty. Nothing
+then made xt_qtaguid count, so the traffic counters and the data usage history read
+zero, and Data Saver and the quotas had no chain to hang from.
+
+When the egress program is not pinned, load the rules Android 9 used instead: the
+xt_qtaguid "owner" match counts per interface in PREROUTING and POSTROUTING and per
+uid in INPUT and OUTPUT. The framework's per-app denylist and allowlist are BPF maps
+and stay unused; the system uids are allowed under Data Saver, as on Android 9.
+
+diff --git a/server/BandwidthController.cpp b/server/BandwidthController.cpp
+index 8dba75a..9e045d3 100644
+--- a/server/BandwidthController.cpp
++++ b/server/BandwidthController.cpp
+@@ -38,6 +38,7 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
++#include <unistd.h>
+ 
+ #include <linux/netlink.h>
+ #include <linux/rtnetlink.h>
+@@ -203,6 +204,60 @@ static const uint32_t uidBillingMask = Fwmark::getUidBillingMask();
+  * See go/ipsec-data-accounting for more information.
+  */
+ 
++/*
++ * The same accounting for a kernel without bpf(), as Android 9 did it. bpfloader pins
++ * no programs there, the -m bpf rules below cannot be loaded, and iptables-restore then
++ * refuses each table they are in whole: every bw_ chain stayed empty, nothing made
++ * xt_qtaguid count, and the traffic counters and the data usage history read zero.
++ *
++ * Here the xt_qtaguid "owner" match does the counting: in PREROUTING and POSTROUTING
++ * per interface, in INPUT and OUTPUT per uid. Apps put on the denylist or the allowlist
++ * by the framework are not handled (those lists are BPF maps); the system uids stay
++ * allowed under Data Saver, as they were on Android 9.
++ */
++static bool haveBpfAccounting() {
++    static const bool have = access(XT_BPF_EGRESS_PROG_PATH, F_OK) == 0;
++    return have;
++}
++
++std::vector<std::string> getLegacyAccountingCommands() {
++    // clang-format off
++    return {
++            "*filter",
++
++            "-A bw_INPUT -j bw_global_alert",
++            "-A bw_INPUT -p esp -j RETURN",
++            StringPrintf("-A bw_INPUT -m mark --mark 0x%x/0x%x -j RETURN", uidBillingMask,
++                         uidBillingMask),
++            "-A bw_INPUT -m owner --socket-exists",
++            StringPrintf("-A bw_INPUT -j MARK --or-mark 0x%x", uidBillingMask),
++            "-A bw_OUTPUT -j bw_global_alert",
++            ("-A bw_OUTPUT -o " IPSEC_IFACE_PREFIX "+ -j RETURN"),
++            "-A bw_OUTPUT -m policy --pol ipsec --dir out -j RETURN",
++            "-A bw_OUTPUT -m owner --socket-exists",
++            "-A bw_costly_shared -j bw_penalty_box",
++            "-A bw_penalty_box -j bw_happy_box",
++            "-A bw_happy_box -j bw_data_saver",
++            "-A bw_data_saver -j RETURN",
++            "-I bw_happy_box -m owner --uid-owner 0-9999 -j RETURN",
++            "COMMIT",
++
++            "*raw",
++            StringPrintf("-A bw_raw_PREROUTING -m mark --mark 0x%x -j DROP", CLAT_MARK),
++            ("-A bw_raw_PREROUTING -i " IPSEC_IFACE_PREFIX "+ -j RETURN"),
++            "-A bw_raw_PREROUTING -m policy --pol ipsec --dir in -j RETURN",
++            "-A bw_raw_PREROUTING -m owner --socket-exists",
++            "COMMIT",
++
++            "*mangle",
++            ("-A bw_mangle_POSTROUTING -o " IPSEC_IFACE_PREFIX "+ -j RETURN"),
++            "-A bw_mangle_POSTROUTING -m policy --pol ipsec --dir out -j RETURN",
++            StringPrintf("-A bw_mangle_POSTROUTING -j MARK --set-mark 0x0/0x%x", uidBillingMask),
++            "-A bw_mangle_POSTROUTING -m owner --socket-exists",
++            COMMIT_AND_CLOSE};
++    // clang-format on
++}
++
+ std::vector<std::string> getBasicAccountingCommands() {
+     // clang-format off
+     std::vector<std::string> ipt_basic_accounting_commands = {
+@@ -286,7 +341,9 @@ int BandwidthController::enableBandwidthControl() {
+ 
+     flushCleanTables(false);
+ 
+-    std::string commands = Join(getBasicAccountingCommands(), '\n');
++    std::string commands = Join(haveBpfAccounting() ? getBasicAccountingCommands()
++                                                    : getLegacyAccountingCommands(),
++                                '\n');
+     return iptablesRestoreFunction(V4V6, commands, nullptr);
+ }
+ 

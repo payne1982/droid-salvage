@@ -159,7 +159,7 @@ warnings, all of them from the host tools.
 
 ## What changed on top of ASUS's configuration
 
-The patches and six configuration options below. All of it is in `patches/` and
+The patches and seven configuration options below. All of it is in `patches/` and
 `asus_P00I_defconfig`, and all of it is confirmed running on the tablet.
 
 `patches/0002` moves the touchscreen fix out of the compiled image and into the driver,
@@ -399,6 +399,11 @@ instruction and every register, ten times every five seconds. Android 13 asks fo
 `bpf()` whenever it reads the traffic counters, twice a second from system_server
 with the screen off, and the dumps pushed everything else out of the kernel log
 within a minute and a half.
+
+`CONFIG_NETFILTER_XT_TARGET_TCPMSS=y` was missing from ASUS's configuration, the
+only netfilter option Android expects that was. Android 13's netd sets up tethering
+with a `TCPMSS` rule and gives up at it: without the target there were no tethering
+counters, and no hotspot.
 
 NTFS needed no kernel work. Stock had Tuxera's `tntfs.ko` for it; LineageOS mounts
 NTFS with ntfs-3g over FUSE, which this kernel already has.
