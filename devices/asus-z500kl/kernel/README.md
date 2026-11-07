@@ -393,6 +393,13 @@ and no more with 2048 KB. Stock left it at 128 KB. The eMMC keeps 128 KB: Androi
 the system and the apps in small scattered pieces, and a larger read-ahead there only
 reads more of what is not needed.
 
+`patches/0030` stops arm64 from logging calls to syscalls the kernel does not have.
+The caller gets `ENOSYS` either way; 3.10 also printed the syscall number, the
+instruction and every register, ten times every five seconds. Android 13 asks for
+`bpf()` whenever it reads the traffic counters, twice a second from system_server
+with the screen off, and the dumps pushed everything else out of the kernel log
+within a minute and a half.
+
 NTFS needed no kernel work. Stock had Tuxera's `tntfs.ko` for it; LineageOS mounts
 NTFS with ntfs-3g over FUSE, which this kernel already has.
 

@@ -1,0 +1,64 @@
+Subject: [PATCH] NetworkStatsService: stop asking for the BPF maps once bpf() is missing
+
+The traffic counters that TrafficStats hands out come from the BPF maps, and on a
+kernel without bpf() LineageOS-UL falls back to xt_qtaguid. But it tries the maps
+first on every call, and the calls are frequent: with the screen off system_server
+asked twice a second. Each attempt is a bpf() syscall that fails with ENOSYS, and
+the 3.10 kernel logged each one with a full register dump.
+
+After the first ENOSYS the maps are no longer tried; the counters come straight
+from xt_qtaguid, as they already did.
+
+diff --git a/service-t/jni/com_android_server_net_NetworkStatsService.cpp b/service-t/jni/com_android_server_net_NetworkStatsService.cpp
+index 90ae776..0762109 100644
+--- a/service-t/jni/com_android_server_net_NetworkStatsService.cpp
++++ b/service-t/jni/com_android_server_net_NetworkStatsService.cpp
+@@ -16,6 +16,7 @@
+ 
+ #define LOG_TAG "NetworkStatsNative"
+ 
++#include <atomic>
+ #include <cutils/qtaguid.h>
+ #include <dirent.h>
+ #include <errno.h>
+@@ -146,10 +147,21 @@ static int parseUidStats(const uint32_t uid, Stats* stats) {
+     return 0;
+ }
+ 
++// On a kernel without bpf() every read of the BPF maps fails with ENOSYS, and the
++// counters come from xt_qtaguid above. These functions run each time anything asks
++// for traffic statistics, so after the first ENOSYS the BPF side is not tried again:
++// each attempt is a syscall that cannot succeed, and the kernel may log it.
++static std::atomic<bool> sBpfMissing{false};
++
++static bool bpfStatsOk(int ret) {
++    if (ret == -ENOSYS) sBpfMissing = true;
++    return ret == 0;
++}
++
+ static jlong getTotalStat(JNIEnv* env, jclass clazz, jint type) {
+     Stats stats = {};
+ 
+-    if (bpfGetIfaceStats(NULL, &stats) == 0) {
++    if (!sBpfMissing && bpfStatsOk(bpfGetIfaceStats(NULL, &stats))) {
+         return getStatsType(&stats, (StatsType) type);
+     } else {
+         if (parseIfaceStats(NULL, &stats) == 0) {
+@@ -168,7 +180,7 @@ static jlong getIfaceStat(JNIEnv* env, jclass clazz, jstring iface, jint type) {
+ 
+     Stats stats = {};
+ 
+-    if (bpfGetIfaceStats(iface8.c_str(), &stats) == 0) {
++    if (!sBpfMissing && bpfStatsOk(bpfGetIfaceStats(iface8.c_str(), &stats))) {
+         return getStatsType(&stats, (StatsType) type);
+     } else {
+         if (parseIfaceStats(iface8.c_str(), &stats) == 0) {
+@@ -182,7 +194,7 @@ static jlong getIfaceStat(JNIEnv* env, jclass clazz, jstring iface, jint type) {
+ static jlong getUidStat(JNIEnv* env, jclass clazz, jint uid, jint type) {
+     Stats stats = {};
+ 
+-    if (bpfGetUidStats(uid, &stats) == 0) {
++    if (!sBpfMissing && bpfStatsOk(bpfGetUidStats(uid, &stats))) {
+         return getStatsType(&stats, (StatsType) type);
+     } else {
+         if (parseUidStats(uid, &stats) == 0) {

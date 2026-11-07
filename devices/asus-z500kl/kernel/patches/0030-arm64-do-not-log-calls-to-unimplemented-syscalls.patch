@@ -1,0 +1,36 @@
+Subject: [PATCH] arm64: do not log calls to unimplemented syscalls
+
+A call to a syscall this kernel does not have is not a fault: the caller gets
+ENOSYS and carries on, and that is how userspace finds out what the kernel
+offers. arm64 in 3.10 still printed it as one, the syscall number, the
+instruction and every register, up to ten times every five seconds.
+
+Android 13 asks for bpf() (280), which 3.10 lacks, each time it reads the
+traffic counters, and those reads are frequent: system_server alone made two a
+second with the screen off. The dumps filled the kernel log, and whatever else
+it had to say was gone within a minute and a half. Nothing reads them; the
+caller already has its answer.
+---
+--- arch/arm64/kernel/traps.c
++++ arch/arm64/kernel/traps.c
+@@ -394,14 +394,12 @@
+ 	}
+ #endif
+
+-	if (show_unhandled_signals && printk_ratelimit()) {
+-		pr_info("%s[%d]: syscall %d\n", current->comm,
+-			task_pid_nr(current), (int)regs->syscallno);
+-		dump_instr("", regs);
+-		if (user_mode(regs))
+-			__show_regs(regs);
+-	}
+-
++	/*
++	 * Not logged: the caller gets ENOSYS, which is how it finds out what this
++	 * kernel has. Android 13 calls bpf() each time it reads the traffic
++	 * counters, and printing every call as a fault filled the kernel log with
++	 * register dumps.
++	 */
+ 	return sys_ni_syscall();
+ }
+

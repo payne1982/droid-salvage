@@ -20,6 +20,7 @@ on init
     # host sees the device as 'offline'. The same switch the TWRP tree needed (see its
     # init.recovery.qcom.rc) asks adbd for plain read/write instead.
     setprop sys.usb.ffs.aio_compat true
+    # adbd only reaches that code with ro.adb.nonblocking_ffs=false, see system.prop.
 
 on fs
     mkdir /dev/usb-ffs 0770 shell shell

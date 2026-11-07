@@ -330,6 +330,28 @@ LTE and SMS; airplane mode on and off with the card loaded throughout and LTE ba
 about 2.5 s, no dialog; the card mounted as portable storage, ejected, taken out and
 put back; no flicker in Messaging.
 
+7 November, Wi-Fi that kept dropping, adb lost after every restart of adbd, and a
+kernel log filled with register dumps:
+
+| What happened | What was done |
+|---|---|
+| On a WPA2/WPA3 router with one name on both bands the tablet dropped off every few minutes and came back by itself 2 to 22 s later. prima roams on its own between the 2.4 and 5 GHz radios, and with 802.11w (the supplicant template's `pmf=1`) it then failed to install the keys ("Set BSS Key failed", `STA_TABLE_FULL`): traffic stopped, Android dropped the network on lost IP reachability, and the router refused the reconnection for a while (status 30). Stock did not use PMF | `pmf=0` in `configs/wifi/wpa_supplicant_overlay.conf`, which is read after the copy in `/data` and so also covers updated tablets |
+| After `adb root`, `adb unroot`, or the switch to the final USB composition during boot, the host kept the tablet but its adb endpoint never answered until the cable was replugged. Android 13's adbd tries AIO on FunctionFS first, which 3.10 lacks, and falls back to its legacy code only on the next USB disable | `ro.adb.nonblocking_ffs=false` in `system.prop` (init's `setprop` of it from an rc file is refused by SELinux) |
+| `system_server` called `bpf()` twice a second with the screen off, from the traffic counters (TrafficStats), which LineageOS-UL reads from the BPF maps first and from xt_qtaguid after; the kernel printed each call with a full register dump, and the log kept about a minute and a half | [`../kernel/patches/0030`](../kernel/README.md); `tree-patches/packages/modules/Connectivity/0001`: after the first `ENOSYS` the maps are not tried again |
+
+Tried with PMF off by hand on `payne_32`: an hour of use in the room with the weakest
+signal, no drop while in use (one with the screen off, back in 7 s) and the roams
+between bands completing. On release `payne_35`: with
+`pmf=1` left in `/data`, the association request carries no MFP capability; adb
+present after boot and across `adb root`, `adb unroot`, `adb root`, without touching
+the cable; no `syscall` line in the kernel log and no `BpfNetworkStats` error since
+boot, where the buffer had held 13 811 before.
+
+Found on the way, not fixed: the traffic counters read zero. The xt_qtaguid fallback
+works, but nothing makes xt_qtaguid count: Android 13's netd no longer adds the
+`-m owner --socket-exists` rules to `bw_INPUT` and `bw_OUTPUT`, and the UL fork does
+not either. TrafficStats and the data usage history are empty.
+
 17 October, what had not been used yet, with nothing changed for it: a first GPS fix
 outdoors in 15 s; H.264, HEVC (also at 3840x2160), MPEG-4, VP8 and VP9 decoded by the
 hardware at 30 frames a second; the microphone; the light sensor; Widevine at L3,

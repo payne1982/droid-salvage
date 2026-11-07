@@ -29,3 +29,12 @@ persist.radio.apm_sim_not_pwdn=1
 # Chrome's address bar). Where exactly it goes wrong was not traced; other
 # LineageOS 20 trees with drivers of that age set the same.
 debug.hwui.use_buffer_age=false
+
+# adbd goes straight to its legacy USB code. Android 13's adbd first tries the newer
+# one, which needs AIO on FunctionFS, absent from this 3.10 kernel: the first read
+# fails ("AIO on FFS not supported") and it switches to the legacy code only after
+# the USB function is next disabled. At boot, and after every adb root or unroot,
+# the host was left with a device whose adb endpoint never answered until the cable
+# was replugged. (The legacy code's sys.usb.ffs.aio_compat is in init.qcom.usb.rc;
+# this one cannot go there, init's setprop is refused it by SELinux.)
+ro.adb.nonblocking_ffs=false
