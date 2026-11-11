@@ -159,7 +159,7 @@ warnings, all of them from the host tools.
 
 ## What changed on top of ASUS's configuration
 
-The patches and seven configuration options below. All of it is in `patches/` and
+The patches and eight configuration options below. All of it is in `patches/` and
 `asus_P00I_defconfig`, and all of it is confirmed running on the tablet.
 
 `patches/0002` moves the touchscreen fix out of the compiled image and into the driver,
@@ -400,10 +400,21 @@ instruction and every register, ten times every five seconds. Android 13 asks fo
 with the screen off, and the dumps pushed everything else out of the kernel log
 within a minute and a half.
 
-`CONFIG_NETFILTER_XT_TARGET_TCPMSS=y` was missing from ASUS's configuration, the
-only netfilter option Android expects that was. Android 13's netd sets up tethering
-with a `TCPMSS` rule and gives up at it: without the target there were no tethering
-counters, and no hotspot.
+`patches/0031` fixes connection tracking for the hotspot. Qualcomm's SIP helper added
+a list to every conntrack, which `destroy_conntrack()` walks for each one it frees,
+but only `init_conntrack()` set it up; the templates the `CT` target makes for its
+rules kept it zeroed. Android 13's netd adds `-j CT --helper ftp` and `pptp` rules
+when a hotspot starts and deletes them when it stops, and the kernel followed a NULL
+pointer and restarted the tablet as the hotspot went off. The list is now set up where
+every conntrack is allocated.
+
+`CONFIG_NETFILTER_XT_TARGET_TCPMSS=y` and `CONFIG_IP6_NF_MATCH_RPFILTER=y` were
+missing from ASUS's configuration, and Android 13's netd sets up tethering with both.
+Without the `TCPMSS` target there were no tethering counters; without the IPv6
+`rpfilter` match netd could not add the forwarding rules for the hotspot, and Android
+switched the access point off a second after it came up. Of the netfilter options in
+Android's base configuration for 4.14, the ones this kernel still lacks are for eBPF,
+or are named differently in 3.10 and present under the old name.
 
 NTFS needed no kernel work. Stock had Tuxera's `tntfs.ko` for it; LineageOS mounts
 NTFS with ntfs-3g over FUSE, which this kernel already has.

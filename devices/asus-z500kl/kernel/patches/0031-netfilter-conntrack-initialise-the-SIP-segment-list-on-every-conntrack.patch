@@ -1,0 +1,36 @@
+Subject: [PATCH] netfilter: conntrack: initialise the SIP segment list on every conntrack
+
+The SIP helper in this tree keeps a list of segments in each conntrack, and
+destroy_conntrack() walks it for every conntrack it frees. Only init_conntrack()
+initialised it, though, and conntracks are made elsewhere too: the CT target
+allocates one as a template for each rule, and ctnetlink makes them on request.
+Those kept the list zeroed, and freeing one followed a NULL pointer.
+
+Android 13's netd adds "-j CT --helper ftp" and "--helper pptp" rules when a
+hotspot starts and deletes them when it stops. Deleting them freed the
+templates, and the kernel died in destroy_conntrack() as the hotspot went off.
+
+The list is now set up where every conntrack is allocated, before anything can
+see it.
+---
+--- net/netfilter/nf_conntrack_core.c
++++ net/netfilter/nf_conntrack_core.c
+@@ -734,6 +734,9 @@
+ 	/* Don't set timer yet: wait for confirmation */
+ 	setup_timer(&ct->timeout, death_by_timeout, (unsigned long)ct);
+ 	write_pnet(&ct->ct_net, net);
++	/* Here and not in init_conntrack(): destroy_conntrack() walks this list on
++	 * every conntrack, the CT target's templates included. */
++	INIT_LIST_HEAD(&ct->sip_segment_list);
+ #if defined(CONFIG_IP_NF_TARGET_NATTYPE_MODULE)
+ 	ct->nattype_entry = 0;
+ #endif
+@@ -839,8 +842,6 @@
+ 
+ 	spin_lock_bh(&nf_conntrack_lock);
+ 
+-	INIT_LIST_HEAD(&(ct->sip_segment_list));
+-
+ 	exp = nf_ct_find_expectation(net, zone, tuple);
+ 	if (exp) {
+ 		pr_debug("conntrack: expectation arrives ct=%pK exp=%pK\n",

@@ -5,7 +5,7 @@ Android 13 on the ZenPad 3S 10 LTE. LineageOS 20 from the
 kernels without eBPF, with a device tree written for this tablet, a kernel built from
 ASUS' 3.10 sources and the Nougat vendor blobs taken off your own tablet. It runs as a
 daily tablet with SELinux enforcing, at the Android security patch level of February
-2026. The current image is `payne_37`; the first release, `payne_32`, is on the
+2026. The current image is `payne_39`; the first release, `payne_32`, is on the
 [Releases](https://github.com/payne1982/droid-salvage/releases) page, and what changed
 since is [below](#changes-since-payne_32).
 
@@ -21,7 +21,7 @@ whose page is now [README-LOS16.md](README-LOS16.md). 16 is not worked on any mo
 ## What works
 
 Every item below has been checked on the tablet, under SELinux enforcing, on the
-builds that led to this image; `payne_37` itself was installed over them with the data
+builds that led to this image; `payne_39` itself was installed over them with the data
 kept, and checked for what it changes.
 
 | | |
@@ -80,9 +80,10 @@ Known, and left as they are:
 
 Not tested yet — none of these is known to be broken, and none is known to work:
 
-- **Wi-Fi hotspot and USB tethering.** Up to `payne_32` they could not have started:
-  the kernel lacked a firewall target Android 13 sets tethering up with. It is there
-  now, and nothing else is known to be missing.
+- **A device on the Wi-Fi hotspot, and USB tethering.** Since `payne_39` the hotspot
+  starts, stays up with its forwarding and NAT rules in place, and stops, with mobile
+  data on and off. Whether a phone connected to it gets to the internet has not been
+  tried, nor has USB tethering.
 - **USB OTG**: sticks, keyboards, mice.
 - **MMS.**
 - **Data Saver and mobile data limits.** Since `payne_37` the firewall rules under them
@@ -94,7 +95,7 @@ Not tested yet — none of these is known to be broken, and none is known to wor
 
 ## Changes since payne_32
 
-`payne_37` is `payne_32` with these fixes, and nothing else: the LineageOS sources and
+`payne_39` is `payne_32` with these fixes, and nothing else: the LineageOS sources and
 the security patch level are the same.
 
 - **Wi-Fi that kept dropping** on a router with WPA2/WPA3 and one name on both bands,
@@ -107,12 +108,15 @@ the security patch level are the same.
   netd now installs Android 9's accounting rules when there is no eBPF.
 - **The kernel log filled with register dumps**, twice a second, of calls to `bpf()`,
   which this kernel does not have. They are no longer made over and over, nor printed.
-- **Tethering could not have worked**: Android 13 sets it up with a firewall target,
-  `TCPMSS`, the kernel did not have. It has it now; the hotspot itself is still to be
-  tried.
+- **The hotspot switched itself off** a second after it came up. Android 13 sets
+  tethering up with a firewall target, `TCPMSS`, and an IPv6 match, `rpfilter`, that
+  the kernel did not have. It has both now.
+- **Switching the hotspot off restarted the tablet**, once it could be switched on: a
+  kernel bug in Qualcomm's SIP additions to connection tracking, met when Android
+  removes the rules it added for the hotspot. Fixed in the kernel.
 
 Details, with what was seen on the tablet, are in [BUILDING-LOS20.md](BUILDING-LOS20.md)
-under 7 November.
+under 7 and 11 November.
 
 ## Installing
 

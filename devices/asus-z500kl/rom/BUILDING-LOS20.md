@@ -353,7 +353,7 @@ Then the traffic counters, which read zero:
 |---|---|
 | TrafficStats and the data usage history were empty, and Data Saver and the quotas had no rules under them. netd loads its accounting rules in one block that includes `-m bpf` matches; without bpf() iptables-restore refused each such table whole and every `bw_` chain stayed empty, so nothing made xt_qtaguid count | `tree-patches/system/netd/0001`: without the pinned BPF programs, the rules Android 9 used, the xt_qtaguid `owner` match counting per interface and per uid |
 | The history was read from the BPF maps only | `tree-patches/packages/modules/Connectivity/0002`: from xt_qtaguid when it is there and the BPF maps are not |
-| With the history read, `system_server` stopped at boot over and over: the poll went on to netd's tethering counters, whose chain netd had never made, and the exception was not caught. netd had stopped setting up tethering at its first rule, a `TCPMSS` target the kernel did not have, so the hotspot could not have started either | `CONFIG_NETFILTER_XT_TARGET_TCPMSS=y`, the one netfilter option Android expects that the defconfig lacked; the same Connectivity patch catches the exception |
+| With the history read, `system_server` stopped at boot over and over: the poll went on to netd's tethering counters, whose chain netd had never made, and the exception was not caught. netd had stopped setting up tethering at its first rule, a `TCPMSS` target the kernel did not have, so the hotspot could not have started either | `CONFIG_NETFILTER_XT_TARGET_TCPMSS=y`; the same Connectivity patch catches the exception. It was not the only option missing: see 11 November |
 
 Tried on release `payne_37`: `system_server` up at the first boot with no crash; the
 `bw_` and `tetherctrl_` chains in place; 20 pings to the router raised the `wlan0`
@@ -361,6 +361,20 @@ counters, xt_qtaguid held per-uid lines, netstats' total matched the kernel's, a
 the history recorded the traffic. Not tried: the hotspot, and Data Saver. Per-app
 background data restrictions and the Data Saver allowlist are BPF maps in Android 13
 and stay unused.
+
+11 November, the hotspot. It came up and went off again a second later:
+
+| What happened | What was done |
+|---|---|
+| hostapd started the access point; netd then failed to add the forwarding rules (`Error setting forward rules`), and Android switched the access point off. Its first rule, in the IPv6 raw table, uses the `rpfilter` match, and `ip6tables-restore` answered `Couldn't find match 'rpfilter'` | `CONFIG_IP6_NF_MATCH_RPFILTER=y` (`payne_38`). Of the netfilter options in Android's base configuration for 4.14, the ones still missing are for eBPF, or present in 3.10 under an older name |
+| With the rules in place the hotspot stayed up, and switching it off restarted the tablet: a kernel panic in `destroy_conntrack()`, called from `xt_ct_tg_destroy()` as netd deleted its `-j CT --helper` rules. Qualcomm's SIP list in each conntrack was set up only for the ones made from packets, not for the `CT` target's templates | [`../kernel/patches/0031`](../kernel/README.md): the list is set up where every conntrack is allocated (`payne_39`) |
+
+Tried on release `payne_39`: the hotspot started and stopped four times, three with
+mobile data on and one with it off; while it was up the `CT --helper`, forwarding and
+`MASQUERADE` rules were in place, with hostapd and dnsmasq running, and after each stop
+the rules were gone. No oops, no crash, no iptables error, and the Wi-Fi client
+reconnected by itself. Not tried: a device using the hotspot to reach the internet,
+and USB tethering.
 
 17 October, what had not been used yet, with nothing changed for it: a first GPS fix
 outdoors in 15 s; H.264, HEVC (also at 3840x2160), MPEG-4, VP8 and VP9 decoded by the
