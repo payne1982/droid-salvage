@@ -1,0 +1,15 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<!--
+    Default carrier configuration for every SIM.
+
+    world_phone_bool: the tablet is not voice capable (config_voice_capable is false:
+    the modem turns calls down), so TelephonyManager.getPhoneType() reports no phone,
+    and Settings then counts the SIM as neither GSM nor CDMA and hides the access
+    point names and the manual choice of network. A world phone counts as GSM
+    whatever the phone type: both come back, and calls stay off.
+-->
+<carrier_config_list>
+    <carrier_config>
+        <boolean name="world_phone_bool" value="true" />
+    </carrier_config>
+</carrier_config_list>

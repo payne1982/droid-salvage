@@ -1,0 +1,457 @@
+Subject: [PATCH] netd: per-app network rules in iptables on a kernel without bpf()
+
+Android 13 keeps the per-app network lists in BPF maps: the apps denied metered
+networks (background data off), the apps let through under Data Saver, and the
+firewall chains for doze, app standby, battery saver, restricted mode, low power
+standby and the OEM denylists. A kernel without bpf() has no such maps, so on it
+none of these did anything, and netd answered the INetd calls for them with
+EX_UNSUPPORTED_OPERATION.
+
+Implement those calls with the iptables rules Android 11 used when it had no BPF,
+matching the uid with xt_qtaguid's "owner" match: bw_penalty_box and bw_happy_box
+for the metered lists, which the accounting rules of 0001 already hook in, and one
+fw_ chain per firewall chain, created empty at start and hooked into fw_INPUT and
+fw_OUTPUT when the framework enables it. netd remembers what each chain holds, so
+that adding a uid twice or removing one that is not there is a no-op: the framework
+does both, and iptables-restore fails on a -D that matches nothing.
+
+The calls come from BpfNetMaps in the Connectivity module, which makes them only
+when the BPF maps are missing (packages/modules/Connectivity 0003). The lockdown VPN
+chain filters by interface and has no rule here.
+
+diff --git a/server/BandwidthController.cpp b/server/BandwidthController.cpp
+index 9e045d3..652ca7a 100644
+--- a/server/BandwidthController.cpp
++++ b/server/BandwidthController.cpp
+@@ -319,6 +319,10 @@ BandwidthController::BandwidthController() {
+ }
+ 
+ void BandwidthController::flushCleanTables(bool doClean) {
++    // bw_penalty_box and bw_happy_box are flushed below.
++    mNaughtyUids.clear();
++    mNiceUids.clear();
++
+     /* Flush and remove the bw_costly_<iface> tables */
+     flushExistingCostlyTables(doClean);
+ 
+@@ -353,6 +357,60 @@ int BandwidthController::disableBandwidthControl() {
+     return 0;
+ }
+ 
++/*
++ * Apps denied metered networks (background data off) and apps let through under Data
++ * Saver. The framework keeps them in BPF maps; on a kernel without bpf() they are
++ * rules in bw_penalty_box and bw_happy_box, as on Android 11. Both chains are hooked
++ * in by getLegacyAccountingCommands(), and reached from bw_costly_<iface> on metered
++ * interfaces. Uids already in place, or already gone, are skipped: iptables-restore
++ * fails on a -D that matches nothing.
++ */
++int BandwidthController::manipulateSpecialApps(std::set<uint32_t>& current, const char* chain,
++                                               IptJumpOp jumpHandling, IptOp op,
++                                               const std::vector<uint32_t>& appUids) {
++    if (haveBpfAccounting()) return -EOPNOTSUPP;
++
++    std::string cmd = "*filter\n";
++    std::vector<uint32_t> changed;
++    for (const uint32_t uid : appUids) {
++        if ((op == IptOpInsert) == (current.count(uid) != 0)) continue;
++        StringAppendF(&cmd, "%s %s -m owner --uid-owner %u%s\n", opToString(op), chain, uid,
++                      jumpToString(jumpHandling));
++        changed.push_back(uid);
++    }
++    if (changed.empty()) return 0;
++    cmd += "COMMIT\n";
++    if (iptablesRestoreFunction(V4V6, cmd, nullptr)) return -EREMOTEIO;
++    for (const uint32_t uid : changed) {
++        if (op == IptOpInsert) {
++            current.insert(uid);
++        } else {
++            current.erase(uid);
++        }
++    }
++    return 0;
++}
++
++int BandwidthController::addNaughtyApps(const std::vector<uint32_t>& appUids) {
++    return manipulateSpecialApps(mNaughtyUids, "bw_penalty_box", IptJumpReject, IptOpInsert,
++                                 appUids);
++}
++
++int BandwidthController::removeNaughtyApps(const std::vector<uint32_t>& appUids) {
++    return manipulateSpecialApps(mNaughtyUids, "bw_penalty_box", IptJumpReject, IptOpDelete,
++                                 appUids);
++}
++
++int BandwidthController::addNiceApps(const std::vector<uint32_t>& appUids) {
++    return manipulateSpecialApps(mNiceUids, "bw_happy_box", IptJumpReturn, IptOpInsert,
++                                 appUids);
++}
++
++int BandwidthController::removeNiceApps(const std::vector<uint32_t>& appUids) {
++    return manipulateSpecialApps(mNiceUids, "bw_happy_box", IptJumpReturn, IptOpDelete,
++                                 appUids);
++}
++
+ std::string BandwidthController::makeDataSaverCommand(IptablesTarget target, bool enable) {
+     std::string cmd;
+     const char *chainName = "bw_data_saver";
+diff --git a/server/BandwidthController.h b/server/BandwidthController.h
+index 2a3b4bd..8e3bca8 100644
+--- a/server/BandwidthController.h
++++ b/server/BandwidthController.h
+@@ -122,12 +122,20 @@ public:
+     static const char *opToString(IptOp op);
+     static const char *jumpToString(IptJumpOp jumpHandling);
+ 
++    int manipulateSpecialApps(std::set<uint32_t>& current, const char* chain,
++                              IptJumpOp jumpHandling, IptOp op,
++                              const std::vector<uint32_t>& appUids);
++
+     int64_t mSharedQuotaBytes = 0;
+     int64_t mSharedAlertBytes = 0;
+     int64_t mGlobalAlertBytes = 0;
+ 
+     std::map<std::string, QuotaInfo> mQuotaIfaces;
+     std::set<std::string> mSharedQuotaIfaces;
++
++    // The uids in bw_penalty_box and bw_happy_box, on a kernel without bpf().
++    std::set<uint32_t> mNaughtyUids;
++    std::set<uint32_t> mNiceUids;
+ };
+ 
+ #endif
+diff --git a/server/FirewallController.cpp b/server/FirewallController.cpp
+index b3c6b02..2602f03 100644
+--- a/server/FirewallController.cpp
++++ b/server/FirewallController.cpp
+@@ -70,7 +70,14 @@ FirewallController::FirewallController(void) {
+ }
+ 
+ int FirewallController::setupIptablesHooks(void) {
+-    return flushRules();
++    int res = flushRules();
++    // The per-uid chains start empty and unhooked; the framework fills and enables them.
++    mUidChainUids.clear();
++    mEnabledUidChains.clear();
++    for (const UidChain* c = UID_CHAINS; c->name; c++) {
++        res |= replaceUidChain(c->name, c->isAllowlist, {});
++    }
++    return res;
+ }
+ 
+ int FirewallController::setFirewallType(FirewallType ftype) {
+@@ -111,7 +118,9 @@ int FirewallController::flushRules() {
+ int FirewallController::resetFirewall(void) {
+     mFirewallType = ALLOWLIST;
+     mIfaceRules.clear();
+-    return flushRules();
++    if (int res = flushRules()) return res;
++    // Flushing fw_INPUT and fw_OUTPUT took the jumps to the per-uid chains with it.
++    return addUidChainJumps();
+ }
+ 
+ int FirewallController::isFirewallEnabled(void) {
+@@ -153,6 +162,159 @@ int FirewallController::setInterfaceRule(const char* iface, FirewallRule rule) {
+     return (execIptablesRestore(V4V6, command) == 0) ? 0 : -EREMOTEIO;
+ }
+ 
++// The framework's FIREWALL_CHAIN_* numbers (ConnectivityManager). An allowlist chain
++// drops what it does not let through; a denylist chain drops only the uids in it.
++// FIREWALL_CHAIN_LOCKDOWN_VPN (6) filters by interface in BPF and has no rule here.
++const FirewallController::UidChain FirewallController::UID_CHAINS[] = {
++        {1, "fw_dozable", true},
++        {2, "fw_standby", false},
++        {3, "fw_powersave", true},
++        {4, "fw_restricted", true},
++        {5, "fw_low_power_standby", true},
++        {7, "fw_oem_deny_1", false},
++        {8, "fw_oem_deny_2", false},
++        {9, "fw_oem_deny_3", false},
++        {0, nullptr, false},
++};
++
++// Uids below AID_APP_START are the system's: always let through, as on Android 11.
++static constexpr int kMaxSystemUid = 9999;
++// The highest uid, so that "! --uid-owner 0-max" matches packets with no socket.
++static constexpr uint32_t kMaxUid = UINT_MAX - 1;
++
++/* static */
++const FirewallController::UidChain* FirewallController::findUidChain(int chain) {
++    for (const UidChain* c = UID_CHAINS; c->name; c++) {
++        if (c->chain == chain) return c;
++    }
++    return nullptr;
++}
++
++/* static */
++const FirewallController::UidChain* FirewallController::findUidChain(const std::string& name) {
++    for (const UidChain* c = UID_CHAINS; c->name; c++) {
++        if (name == c->name) return c;
++    }
++    return nullptr;
++}
++
++/* static */
++std::string FirewallController::makeUidRules(IptablesTarget target, const UidChain& chain,
++                                             const std::vector<int32_t>& uids) {
++    const char* name = chain.name;
++    std::string commands;
++    StringAppendF(&commands, "*filter\n:%s -\n", name);
++
++    // Allowlist chains have their uids first, and new ones are added with -I.
++    if (chain.isAllowlist) {
++        for (auto uid : uids) {
++            StringAppendF(&commands, "-A %s -m owner --uid-owner %d -j RETURN\n", name, uid);
++        }
++        StringAppendF(&commands, "-A %s -m owner --uid-owner 0-%d -j RETURN\n", name,
++                      kMaxSystemUid);
++        // No uid matches: the packet has no socket. Let it through, and ESP (IPsec) too.
++        StringAppendF(&commands, "-A %s -m owner ! --uid-owner 0-%u -j RETURN\n", name,
++                      kMaxUid);
++        StringAppendF(&commands, "-A %s -p esp -j RETURN\n", name);
++    }
++
++    // Loopback always works.
++    StringAppendF(&commands, "-A %s -i lo -j RETURN\n", name);
++    StringAppendF(&commands, "-A %s -o lo -j RETURN\n", name);
++
++    // TCP resets, so that connections of apps that lose the network close cleanly.
++    StringAppendF(&commands, "-A %s -p tcp --tcp-flags RST RST -j RETURN\n", name);
++
++    if (chain.isAllowlist) {
++        commands.append(makeCriticalCommands(target, name));
++        StringAppendF(&commands, "-A %s -j DROP\n", name);
++    } else {
++        // Denylist chains have their uids last, and new ones are added with -A.
++        for (auto uid : uids) {
++            StringAppendF(&commands, "-A %s -m owner --uid-owner %d -j DROP\n", name, uid);
++        }
++    }
++
++    StringAppendF(&commands, "COMMIT\n");
++    return commands;
++}
++
++int FirewallController::replaceUidChain(const std::string& name, bool isAllowlist,
++                                        const std::vector<int32_t>& uids) {
++    const UidChain* chain = findUidChain(name);
++    if (!chain || chain->isAllowlist != isAllowlist) {
++        ALOGE("replaceUidChain: unknown chain %s (%s)", name.c_str(),
++              isAllowlist ? "allowlist" : "denylist");
++        return -EINVAL;
++    }
++    if (execIptablesRestore(V4, makeUidRules(V4, *chain, uids)) ||
++        execIptablesRestore(V6, makeUidRules(V6, *chain, uids))) {
++        mUidChainUids.erase(chain->chain);
++        return -EREMOTEIO;
++    }
++    mUidChainUids[chain->chain] = std::set<int32_t>(uids.begin(), uids.end());
++    return 0;
++}
++
++int FirewallController::setUidChainRule(int chainNum, int uid, FirewallRule rule) {
++    const UidChain* chain = findUidChain(chainNum);
++    if (!chain) {
++        ALOGW("setUidChainRule: unsupported chain %d", chainNum);
++        return -EOPNOTSUPP;
++    }
++    // An allowlist chain holds the uids ALLOWed, a denylist chain the uids DENYed.
++    const bool wanted = (rule == (chain->isAllowlist ? ALLOW : DENY));
++    std::set<int32_t>& uids = mUidChainUids[chain->chain];
++    if (wanted == (uids.count(uid) != 0)) return 0;
++
++    const char* op = wanted ? (chain->isAllowlist ? "-I" : "-A") : "-D";
++    const char* target = chain->isAllowlist ? "RETURN" : "DROP";
++    std::string command = StringPrintf("*filter\n%s %s -m owner --uid-owner %d -j %s\nCOMMIT\n",
++                                       op, chain->name, uid, target);
++    if (execIptablesRestore(V4V6, command)) return -EREMOTEIO;
++    if (wanted) {
++        uids.insert(uid);
++    } else {
++        uids.erase(uid);
++    }
++    return 0;
++}
++
++int FirewallController::enableUidChain(int chainNum, bool enable) {
++    const UidChain* chain = findUidChain(chainNum);
++    if (!chain) {
++        ALOGW("enableUidChain: unsupported chain %d", chainNum);
++        return -EOPNOTSUPP;
++    }
++    if (enable == (mEnabledUidChains.count(chainNum) != 0)) return 0;
++
++    std::string command = "*filter\n";
++    for (const char* parent : {LOCAL_INPUT, LOCAL_OUTPUT}) {
++        StringAppendF(&command, "%s %s -j %s\n", enable ? "-A" : "-D", parent, chain->name);
++    }
++    command += "COMMIT\n";
++    if (execIptablesRestore(V4V6, command)) return -EREMOTEIO;
++    if (enable) {
++        mEnabledUidChains.insert(chainNum);
++    } else {
++        mEnabledUidChains.erase(chainNum);
++    }
++    return 0;
++}
++
++int FirewallController::addUidChainJumps(void) {
++    if (mEnabledUidChains.empty()) return 0;
++    std::string command = "*filter\n";
++    for (int chainNum : mEnabledUidChains) {
++        const UidChain* chain = findUidChain(chainNum);
++        for (const char* parent : {LOCAL_INPUT, LOCAL_OUTPUT}) {
++            StringAppendF(&command, "-A %s -j %s\n", parent, chain->name);
++        }
++    }
++    command += "COMMIT\n";
++    return execIptablesRestore(V4V6, command) ? -EREMOTEIO : 0;
++}
++
+ /* static */
+ std::string FirewallController::makeCriticalCommands(IptablesTarget target, const char* chainName) {
+     // Allow ICMPv6 packets necessary to make IPv6 connectivity work. http://b/23158230 .
+diff --git a/server/FirewallController.h b/server/FirewallController.h
+index 6d6f48f..da0e4b2 100644
+--- a/server/FirewallController.h
++++ b/server/FirewallController.h
+@@ -18,6 +18,7 @@
+ #define _FIREWALL_CONTROLLER_H
+ 
+ #include <sys/types.h>
++#include <map>
+ #include <mutex>
+ #include <set>
+ #include <string>
+@@ -54,6 +55,17 @@ public:
+ 
+   int enableChildChains(ChildChain, bool);
+ 
++  /*
++   * The per-uid chains (doze, app standby, battery saver, restricted mode, low power
++   * standby, the OEM denylists) as iptables rules, for a kernel without bpf(): the
++   * framework keeps them in BPF maps, which such a kernel does not have. The chain is
++   * the framework's FIREWALL_CHAIN_* number; the rules are the ones Android 11 used.
++   */
++  int setUidChainRule(int chain, int uid, FirewallRule rule);
++  int enableUidChain(int chain, bool enable);
++  int replaceUidChain(const std::string& name, bool isAllowlist,
++                      const std::vector<int32_t>& uids);
++
+   static std::string makeCriticalCommands(IptablesTarget target, const char* chainName);
+ 
+   static const char* TABLE;
+@@ -74,6 +86,24 @@ private:
+   FirewallType mFirewallType;
+   std::set<std::string> mIfaceRules;
+   int flushRules(void);
++
++  struct UidChain {
++      int chain;
++      const char* name;
++      bool isAllowlist;
++  };
++  static const UidChain UID_CHAINS[];
++  static const UidChain* findUidChain(int chain);
++  static const UidChain* findUidChain(const std::string& name);
++  static std::string makeUidRules(IptablesTarget target, const UidChain& chain,
++                                  const std::vector<int32_t>& uids);
++  int addUidChainJumps(void);
++
++  // What the per-uid chains hold and which are hooked into fw_INPUT and fw_OUTPUT, so
++  // that adding a rule twice or removing one that is not there costs nothing: the
++  // framework does both, and iptables-restore fails on a -D that matches nothing.
++  std::map<int, std::set<int32_t>> mUidChainUids;
++  std::set<int> mEnabledUidChains;
+ };
+ 
+ }  // namespace net
+diff --git a/server/NetdNativeService.cpp b/server/NetdNativeService.cpp
+index 466d8ba..6cc980d 100644
+--- a/server/NetdNativeService.cpp
++++ b/server/NetdNativeService.cpp
+@@ -208,9 +208,17 @@ binder::Status NetdNativeService::isAlive(bool *alive) {
+     return binder::Status::ok();
+ }
+ 
+-binder::Status NetdNativeService::firewallReplaceUidChain(const std::string&, bool,
+-                                                          const std::vector<int32_t>&, bool*) {
+-    return binder::Status::fromExceptionCode(binder::Status::EX_UNSUPPORTED_OPERATION);
++// The per-uid firewall and bandwidth calls below are made only by a framework that
++// cannot use BPF maps for them (BpfNetMaps on a kernel without bpf()); netd then keeps
++// the lists as iptables rules.
++binder::Status NetdNativeService::firewallReplaceUidChain(const std::string& chainName,
++                                                          bool isAllowlist,
++                                                          const std::vector<int32_t>& uids,
++                                                          bool* ret) {
++    NETD_LOCKING_RPC(gCtls->firewallCtrl.lock, PERM_NETWORK_STACK, PERM_MAINLINE_NETWORK_STACK);
++    int err = gCtls->firewallCtrl.replaceUidChain(chainName, isAllowlist, uids);
++    *ret = (err == 0);
++    return binder::Status::ok();
+ }
+ 
+ binder::Status NetdNativeService::bandwidthEnableDataSaver(bool enable, bool *ret) {
+@@ -252,20 +260,32 @@ binder::Status NetdNativeService::bandwidthSetGlobalAlert(int64_t bytes) {
+     return statusFromErrcode(res);
+ }
+ 
+-binder::Status NetdNativeService::bandwidthAddNaughtyApp(int32_t) {
+-    return binder::Status::fromExceptionCode(binder::Status::EX_UNSUPPORTED_OPERATION);
++binder::Status NetdNativeService::bandwidthAddNaughtyApp(int32_t uid) {
++    NETD_LOCKING_RPC(gCtls->bandwidthCtrl.lock, PERM_NETWORK_STACK, PERM_MAINLINE_NETWORK_STACK);
++    std::vector<uint32_t> appUids = {static_cast<uint32_t>(uid)};
++    int res = gCtls->bandwidthCtrl.addNaughtyApps(appUids);
++    return statusFromErrcode(res);
+ }
+ 
+-binder::Status NetdNativeService::bandwidthRemoveNaughtyApp(int32_t) {
+-    return binder::Status::fromExceptionCode(binder::Status::EX_UNSUPPORTED_OPERATION);
++binder::Status NetdNativeService::bandwidthRemoveNaughtyApp(int32_t uid) {
++    NETD_LOCKING_RPC(gCtls->bandwidthCtrl.lock, PERM_NETWORK_STACK, PERM_MAINLINE_NETWORK_STACK);
++    std::vector<uint32_t> appUids = {static_cast<uint32_t>(uid)};
++    int res = gCtls->bandwidthCtrl.removeNaughtyApps(appUids);
++    return statusFromErrcode(res);
+ }
+ 
+-binder::Status NetdNativeService::bandwidthAddNiceApp(int32_t) {
+-    return binder::Status::fromExceptionCode(binder::Status::EX_UNSUPPORTED_OPERATION);
++binder::Status NetdNativeService::bandwidthAddNiceApp(int32_t uid) {
++    NETD_LOCKING_RPC(gCtls->bandwidthCtrl.lock, PERM_NETWORK_STACK, PERM_MAINLINE_NETWORK_STACK);
++    std::vector<uint32_t> appUids = {static_cast<uint32_t>(uid)};
++    int res = gCtls->bandwidthCtrl.addNiceApps(appUids);
++    return statusFromErrcode(res);
+ }
+ 
+-binder::Status NetdNativeService::bandwidthRemoveNiceApp(int32_t) {
+-    return binder::Status::fromExceptionCode(binder::Status::EX_UNSUPPORTED_OPERATION);
++binder::Status NetdNativeService::bandwidthRemoveNiceApp(int32_t uid) {
++    NETD_LOCKING_RPC(gCtls->bandwidthCtrl.lock, PERM_NETWORK_STACK, PERM_MAINLINE_NETWORK_STACK);
++    std::vector<uint32_t> appUids = {static_cast<uint32_t>(uid)};
++    int res = gCtls->bandwidthCtrl.removeNiceApps(appUids);
++    return statusFromErrcode(res);
+ }
+ 
+ // TODO: Remove this function when there are no users. Currently, it is still used by DNS resolver
+@@ -1126,12 +1146,18 @@ binder::Status NetdNativeService::firewallSetInterfaceRule(const std::string& if
+     return statusFromErrcode(res);
+ }
+ 
+-binder::Status NetdNativeService::firewallSetUidRule(int32_t, int32_t, int32_t) {
+-    return binder::Status::fromExceptionCode(binder::Status::EX_UNSUPPORTED_OPERATION);
++binder::Status NetdNativeService::firewallSetUidRule(int32_t childChain, int32_t uid,
++                                                     int32_t firewallRule) {
++    NETD_LOCKING_RPC(gCtls->firewallCtrl.lock, PERM_NETWORK_STACK, PERM_MAINLINE_NETWORK_STACK);
++    auto rule = static_cast<FirewallRule>(firewallRule);
++    int res = gCtls->firewallCtrl.setUidChainRule(childChain, uid, rule);
++    return statusFromErrcode(res);
+ }
+ 
+-binder::Status NetdNativeService::firewallEnableChildChain(int32_t, bool) {
+-    return binder::Status::fromExceptionCode(binder::Status::EX_UNSUPPORTED_OPERATION);
++binder::Status NetdNativeService::firewallEnableChildChain(int32_t childChain, bool enable) {
++    NETD_LOCKING_RPC(gCtls->firewallCtrl.lock, PERM_NETWORK_STACK, PERM_MAINLINE_NETWORK_STACK);
++    int res = gCtls->firewallCtrl.enableUidChain(childChain, enable);
++    return statusFromErrcode(res);
+ }
+ 
+ binder::Status NetdNativeService::firewallAddUidInterfaceRules(const std::string&,

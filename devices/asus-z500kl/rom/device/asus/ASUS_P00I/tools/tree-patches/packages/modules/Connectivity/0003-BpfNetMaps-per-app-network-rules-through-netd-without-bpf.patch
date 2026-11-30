@@ -1,0 +1,170 @@
+Subject: [PATCH] BpfNetMaps: per-app network rules through netd on a kernel without bpf()
+
+BpfNetMaps writes the per-app network lists into BPF maps: the metered network
+denylist (background data off for an app), the Data Saver allowlist, and the uid
+firewall chains for doze, app standby, battery saver, restricted mode, low power
+standby and the OEM denylists. On a kernel without bpf() each of these calls fails
+with ENOSYS, so none of them took effect, and NetworkPolicy logged the failures.
+
+When the uid owner map is missing, send these calls to netd instead, through the
+INetd methods Android 12 used, and let netd keep the lists as iptables rules
+(system/netd 0002). Devices with BPF are not affected.
+
+diff --git a/service/src/com/android/server/BpfNetMaps.java b/service/src/com/android/server/BpfNetMaps.java
+index c006bc6..d0067ac 100644
+--- a/service/src/com/android/server/BpfNetMaps.java
++++ b/service/src/com/android/server/BpfNetMaps.java
+@@ -16,6 +16,7 @@
+ 
+ package com.android.server;
+ 
++import static android.system.OsConstants.EIO;
+ import static android.system.OsConstants.EOPNOTSUPP;
+ 
+ import android.net.INetd;
+@@ -26,6 +27,7 @@ import android.util.Log;
+ 
+ import com.android.modules.utils.build.SdkLevel;
+ 
++import java.io.File;
+ import java.io.FileDescriptor;
+ import java.io.IOException;
+ 
+@@ -41,6 +43,14 @@ public class BpfNetMaps {
+     private static final boolean USE_NETD = !SdkLevel.isAtLeastT();
+     private static boolean sInitialized = false;
+ 
++    // On a kernel without bpf() there is no uid owner map, and the per-uid firewall
++    // chains, the metered network denylist and the Data Saver allowlist cannot be kept
++    // in BPF maps: every native call below fails with ENOSYS. netd keeps them as iptables
++    // rules instead, as before Android 12, through its INetd methods.
++    private static final String UID_OWNER_MAP_PATH =
++            "/sys/fs/bpf/netd_shared/map_netd_uid_owner_map";
++    private final boolean mUseNetdFirewall;
++
+     /**
+      * Initializes the class if it is not already initialized. This method will open maps but not
+      * cause any other effects. This method may be called multiple times on any thread.
+@@ -64,6 +74,15 @@ public class BpfNetMaps {
+     public BpfNetMaps(INetd netd) {
+         ensureInitialized();
+         mNetd = netd;
++        mUseNetdFirewall = !USE_NETD && netd != null && !new File(UID_OWNER_MAP_PATH).exists();
++        if (mUseNetdFirewall) {
++            Log.i(TAG, "No BPF maps: the per-uid firewall is kept by netd in iptables");
++        }
++    }
++
++    private void netdThrow(final RemoteException e, final String msg) {
++        // Callers handle ServiceSpecificException; netd dying takes system_server with it.
++        throw new ServiceSpecificException(EIO, msg + ": " + e);
+     }
+ 
+     private void maybeThrow(final int err, final String msg) {
+@@ -80,6 +99,14 @@ public class BpfNetMaps {
+      *                                  cause of the failure.
+      */
+     public void addNaughtyApp(final int uid) {
++        if (mUseNetdFirewall) {
++            try {
++                mNetd.bandwidthAddNaughtyApp(uid);
++            } catch (RemoteException e) {
++                netdThrow(e, "Unable to add naughty app");
++            }
++            return;
++        }
+         final int err = native_addNaughtyApp(uid);
+         maybeThrow(err, "Unable to add naughty app");
+     }
+@@ -92,6 +119,14 @@ public class BpfNetMaps {
+      *                                  cause of the failure.
+      */
+     public void removeNaughtyApp(final int uid) {
++        if (mUseNetdFirewall) {
++            try {
++                mNetd.bandwidthRemoveNaughtyApp(uid);
++            } catch (RemoteException e) {
++                netdThrow(e, "Unable to remove naughty app");
++            }
++            return;
++        }
+         final int err = native_removeNaughtyApp(uid);
+         maybeThrow(err, "Unable to remove naughty app");
+     }
+@@ -104,6 +139,14 @@ public class BpfNetMaps {
+      *                                  cause of the failure.
+      */
+     public void addNiceApp(final int uid) {
++        if (mUseNetdFirewall) {
++            try {
++                mNetd.bandwidthAddNiceApp(uid);
++            } catch (RemoteException e) {
++                netdThrow(e, "Unable to add nice app");
++            }
++            return;
++        }
+         final int err = native_addNiceApp(uid);
+         maybeThrow(err, "Unable to add nice app");
+     }
+@@ -116,6 +159,14 @@ public class BpfNetMaps {
+      *                                  cause of the failure.
+      */
+     public void removeNiceApp(final int uid) {
++        if (mUseNetdFirewall) {
++            try {
++                mNetd.bandwidthRemoveNiceApp(uid);
++            } catch (RemoteException e) {
++                netdThrow(e, "Unable to remove nice app");
++            }
++            return;
++        }
+         final int err = native_removeNiceApp(uid);
+         maybeThrow(err, "Unable to remove nice app");
+     }
+@@ -129,6 +180,14 @@ public class BpfNetMaps {
+      *                                  cause of the failure.
+      */
+     public void setChildChain(final int childChain, final boolean enable) {
++        if (mUseNetdFirewall) {
++            try {
++                mNetd.firewallEnableChildChain(childChain, enable);
++            } catch (RemoteException e) {
++                netdThrow(e, "Unable to set child chain");
++            }
++            return;
++        }
+         final int err = native_setChildChain(childChain, enable);
+         maybeThrow(err, "Unable to set child chain");
+     }
+@@ -148,6 +207,16 @@ public class BpfNetMaps {
+      */
+     public int replaceUidChain(final String chainName, final boolean isAllowlist,
+             final int[] uids) {
++        if (mUseNetdFirewall) {
++            try {
++                if (mNetd.firewallReplaceUidChain(chainName, isAllowlist, uids)) return 0;
++                Log.e(TAG, "replaceUidChain failed in netd: " + chainName);
++                return EIO;
++            } catch (RemoteException e) {
++                Log.e(TAG, "replaceUidChain: netd unreachable: " + e);
++                return EIO;
++            }
++        }
+         final int err = native_replaceUidChain(chainName, isAllowlist, uids);
+         if (err != 0) {
+             Log.e(TAG, "replaceUidChain failed: " + Os.strerror(-err));
+@@ -165,6 +234,14 @@ public class BpfNetMaps {
+      *                                  cause of the failure.
+      */
+     public void setUidRule(final int childChain, final int uid, final int firewallRule) {
++        if (mUseNetdFirewall) {
++            try {
++                mNetd.firewallSetUidRule(childChain, uid, firewallRule);
++            } catch (RemoteException e) {
++                netdThrow(e, "Unable to set uid rule");
++            }
++            return;
++        }
+         final int err = native_setUidRule(childChain, uid, firewallRule);
+         maybeThrow(err, "Unable to set uid rule");
+     }
