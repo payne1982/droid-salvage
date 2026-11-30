@@ -360,7 +360,7 @@ Tried on release `payne_37`: `system_server` up at the first boot with no crash;
 counters, xt_qtaguid held per-uid lines, netstats' total matched the kernel's, and
 the history recorded the traffic. Not tried: the hotspot, and Data Saver. Per-app
 background data restrictions and the Data Saver allowlist are BPF maps in Android 13
-and stay unused.
+and stayed unused until 24 November, below.
 
 11 November, the hotspot. It came up and went off again a second later:
 
@@ -375,6 +375,45 @@ mobile data on and one with it off; while it was up the `CT --helper`, forwardin
 the rules were gone. No oops, no crash, no iptables error, and the Wi-Fi client
 reconnected by itself. Not tried: a device using the hotspot to reach the internet,
 and USB tethering.
+
+24 November, the per-app network rules, and the access point names that Settings did
+not show:
+
+| What happened | What was done |
+|---|---|
+| The per-app network lists did nothing: *Background data* off, the Data Saver allowlist, LineageOS' *Network access* and its per-network toggles, and the firewall chains of Doze, battery saver and app standby. The Connectivity module keeps them in BPF maps (`BpfNetMaps`), and every write failed with `ENOSYS`; netd still has the INetd calls Android 12 used for them, but LineageOS-UL's answer `EX_UNSUPPORTED_OPERATION` | `tools/tree-patches/system/netd/0002`: those calls as Android 11's iptables rules, with xt_qtaguid's `owner` match: `bw_penalty_box` and `bw_happy_box`, and one `fw_` chain per firewall chain, hooked into `fw_INPUT` and `fw_OUTPUT` when enabled. `tools/tree-patches/packages/modules/Connectivity/0003`: without the uid owner map, `BpfNetMaps` sends the calls to netd |
+| The SIM's page in Settings had no *Access point names* and no manual choice of network. With `config_voice_capable` false, `TelephonyManager.getPhoneType()` reports no phone, and Settings counts the SIM as neither GSM nor CDMA. Opened directly, the access point list was empty, because it comes up without the SIM's id | `overlay/packages/apps/CarrierConfig/res/xml/vendor.xml`: `world_phone_bool`, which Settings takes as GSM whatever the phone type, as the Xperia Z5's LineageOS 20 does |
+
+Tried on release `payne_40`, on Wi-Fi, with connections opened under an app's uid:
+forced Doze cut the apps off and let the system through; so did battery saver, with
+the tablet unplugged; an app put in standby lost the network while another kept it;
+on a network marked metered, *Background data* off and Data Saver each refused the
+app concerned, and an app allowed under Data Saver got through; LineageOS' *Network
+access* off, and its Wi-Fi toggle alone, each cut the app off. LineageOS keeps
+restricted networking mode on, so `fw_restricted` is in use all the time, with every
+app that may use the network listed. On mobile data with a 5 MB limit, netd's quota
+stopped a download at the limit, and Android paused mobile data and said so. The SIM's
+page showed its access point and the choice of network.
+
+29 November, Widevine level 1. The TrustZone had always refused the widevine
+trustlet (`scm_call failed: func id 0x32000101, ret: -2`), and README-LOS16.md put it
+down to the boot image ASUS did not sign. Old logs of stock Android rooted with Magisk,
+whose boot image was signed with the AOSP test key and started in the same yellow
+state, show the trustlet loading, so that was not it. The trustlet is in two places:
+the modem partition, as `/firmware/image/widevine.*`, and stock's
+`/system/etc/firmware`, a newer build of it and of `cmnlib`, the library it runs on.
+`liboemcrypto` looks in `/system/etc/firmware` before `/firmware/image`, and the images
+here had only the modem partition's copy, which the TrustZone refuses with the very
+error stock got for the modem partition's copy of the keymaster. It is the ADSP story
+of 16 again.
+
+| What happened | What was done |
+|---|---|
+| With stock's `etc/firmware/widevine.*` and `cmnlib.*` in the image (`payne_41`), the kernel logged `App with id 4 (widevine) now loaded`, and the plugin reported `securityLevel` L1, OEMCrypto 11, maximum HDCP 2.2 | — |
+| A level 1 device has to be provisioned once by Google: the plugin's provisioning request, posted to the URL it gives as Android's streaming apps do, got `HTTP 403 Forbidden`; Prime Video got the same and played nothing (`provisioning failed: HTTP 403`). Level 3's request, to the same server, is answered. The certificate stock had been given was in `/data` | back to `payne_40`, without those files: level 3 again, which plays in standard definition |
+
+The lines are kept in `proprietary-files.txt`, commented out, for the day Google issues
+this tablet a certificate again.
 
 17 October, what had not been used yet, with nothing changed for it: a first GPS fix
 outdoors in 15 s; H.264, HEVC (also at 3840x2160), MPEG-4, VP8 and VP9 decoded by the

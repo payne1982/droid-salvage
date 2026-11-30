@@ -46,13 +46,12 @@ Not there:
 - **Widevine level 1.** Widevine itself works, with the tablet's own plugin: Google's
   server provisions it and sessions open. But it runs at level 3, the software one,
   which streaming services usually limit to standard definition. Level 1 needs the
-  Widevine trustlet in the TrustZone, and the TrustZone refuses to load it, from this
-  system and from the recovery alike. Stock Android loaded the same file on the same
-  tablet, and what the kernel is told about the hardware is identical, byte for byte;
-  the hardware keymaster, which the bootloader loads, works here too. What is left is
-  the boot image: ours is not signed by ASUS, the bootloader reports that to the
-  TrustZone, and DRM trustlets are what that report exists to stop. Not proven -- the
-  TrustZone's own log is switched off on this tablet -- and not something a ROM can fix.
+  Widevine trustlet in the TrustZone, and the TrustZone refuses the copy this image
+  loads, from the modem partition. This page used to blame the boot image not signed
+  by ASUS; that was wrong. Found later, on 20: the copy ASUS ships in `/system` is a
+  newer build, and the TrustZone loads it. Level 1 then needs a certificate from
+  Google's provisioning server, which no longer issues one to this tablet; see
+  [README.md](README.md).
 - **Voice calls.** The network registers the tablet for voice, but the modem itself
   turns calls down: a dial request comes back as an invalid argument within 30 ms,
   before anything is sent to the network, on 3G and on LTE alike, and an incoming call

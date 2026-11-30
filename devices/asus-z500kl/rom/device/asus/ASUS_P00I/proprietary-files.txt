@@ -312,6 +312,25 @@ lib64/libprotobuf-cpp-lite.so:vendor/lib64/libprotobuf-cpp-lt26.so
 vendor/lib/mediadrm/libwvdrmengine.so
 vendor/lib/liboemcrypto.so
 lib/libprotobuf-cpp-lite.so:vendor/lib/libprotobuf-cpp-lt26.so
+#
+# Left out on purpose: the trustlet itself, from /system as ASUS ships it, and the
+# common library it runs on. As with the ADSP above, the modem partition carries an
+# older build of both, which the TrustZone refuses (scm 0x32000101 returning
+# -2/0xfffffff4), so the plugin falls back to level 3. With these lines the trustlet
+# loads and the plugin reports level 1 -- but Google's provisioning server answers
+# that level's request with HTTP 403, and level 1 without a certificate plays nothing
+# (Prime Video: "provisioning failed: HTTP 403"). Level 3 is provisioned and plays in
+# standard definition. Uncomment the lines if the server ever accepts this tablet.
+# etc/firmware/widevine.mdt
+# etc/firmware/widevine.b00
+# etc/firmware/widevine.b01
+# etc/firmware/widevine.b02
+# etc/firmware/widevine.b03
+# etc/firmware/cmnlib.mdt
+# etc/firmware/cmnlib.b00
+# etc/firmware/cmnlib.b01
+# etc/firmware/cmnlib.b02
+# etc/firmware/cmnlib.b03
 
 # Sensors. On this tablet they hang off the ADSP: sensors.qcom talks to the sensor
 # subsystem there over QMI and serves a socket (sensor_ctl_socket) that libsensor1
